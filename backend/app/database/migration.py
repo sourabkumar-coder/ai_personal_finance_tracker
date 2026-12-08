@@ -1,7 +1,7 @@
 import os
 import sys
 import logging
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, text, Table, MetaData
 from sqlalchemy.engine import Engine
 
 # Ensure backend directory is in sys.path for direct execution
@@ -32,10 +32,31 @@ EXPENSES_COLUMN_DEFINITIONS = [
     ("updated_at", "DATETIME"),
 ]
 
+# Recurring bills table definition for migration
+RECURRING_BILLS_TABLE = """
+CREATE TABLE IF NOT EXISTS recurring_bills (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL,
+    title VARCHAR(200) NOT NULL,
+    amount FLOAT NOT NULL,
+    category VARCHAR(100) NOT NULL,
+    frequency VARCHAR(20) NOT NULL DEFAULT 'monthly',
+    anchor_day INTEGER,
+    next_due_date DATE NOT NULL,
+    auto_log BOOLEAN NOT NULL DEFAULT 0,
+    reminder_days_before INTEGER NOT NULL DEFAULT 2,
+    is_active BOOLEAN NOT NULL DEFAULT 1,
+    last_reminded_for DATE,
+    created_at DATETIME NOT NULL,
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    INDEX idx_recurring_bills_student (student_id),
+    INDEX idx_recurring_bills_next_due (next_due_date)
+)
+"""
+
 
 def run_migrations(engine: Engine):
-    """
-    Safely and idempotently migrates the SQLite database schema to ensure
+    """Safely and idempotently migrates the SQLite database schema to ensure
     all SQLAlchemy model fields are present in the underlying tables.
     Preserves all existing user and expense records.
     """
@@ -43,10 +64,14 @@ def run_migrations(engine: Engine):
     inspector = inspect(engine)
     existing_tables = inspector.get_table_names()
 
-    if "expenses" not in existing_tables:
-        logger.info("Table 'expenses' does not exist yet; Base.metadata.create_all will create it.")
-        return
+    # 1. Ensure recurring_bills table exists
+    if "recurring_bills" not in existing_tables:
+        logger.info("Creating recurring_bills table via migration")
+        with engine.begin() as conn:
+            conn.execute(text(RECURRING_BILLS_TABLE))
+        logger.info("recurring_bills table created successfully")
 
+    # 2. Add any missing columns to expenses table
     existing_cols = {col["name"] for col in inspector.get_columns("expenses")}
     added_columns = []
 
