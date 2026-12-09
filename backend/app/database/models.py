@@ -29,8 +29,10 @@ class Student(Base):
     hashed_password = Column(String(255), nullable=True, default="")
     is_active = Column(Boolean, default=True, nullable=False)
     monthly_allowance = Column(Float, default=0.0, nullable=False)
-    currency = Column(String(10), default="INR", nullable=False)
-    college_year = Column(String(50), nullable=True)
+    currency = Column(String(10), default="INR", nullable=False)
+    college_year = Column(String(50), nullable=True)
+    totp_secret = Column(String(32), nullable=True)
+    is_2fa_enabled = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=utc_now)
 
     # Relationships

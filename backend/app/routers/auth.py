@@ -10,6 +10,7 @@ from app.config import settings
 from app.database.database import get_db
 from app.database.models import Student, Recommendation
 from app.schemas.student import StudentRegister, StudentResponse, TokenResponse, StudentAuthResponse
+from app.schemas.totp import TOTPChallengeResponse
 from app.utils.auth import get_password_hash, verify_password, create_access_token, get_current_student
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
@@ -69,9 +70,9 @@ def register(student_in: StudentRegister, db: Session = Depends(get_db)) -> Any:
     return {"student": student, "access_token": access_token, "token_type": "bearer"}
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post("/login", response_model=Any)
 def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)) -> Any:
-    """Login and get access token."""
+    """Login and get access token. If 2FA is enabled, returns a challenge token instead."""
     student = db.query(Student).filter(func.lower(Student.email) == form_data.username.strip().lower()).first()
     if not student:
         raise HTTPException(
@@ -95,6 +96,19 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
         )
     if not student.is_active:
         raise HTTPException(status_code=400, detail="Inactive user")
+
+    # If 2FA is enabled, issue a short-lived challenge token instead of full access token
+    if student.is_2fa_enabled:
+        challenge_token = create_access_token(
+            data={"sub": str(student.id), "2fa_challenge": True},
+            expires_delta=timedelta(minutes=5),
+        )
+        return {
+            "access_token": challenge_token,
+            "token_type": "bearer",
+            "requires_2fa": True,
+            "message": "2FA verification required. Please enter your authenticator code.",
+        }
 
     access_token = create_access_token(
         data={"sub": str(student.id)},

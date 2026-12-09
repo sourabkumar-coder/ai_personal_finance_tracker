@@ -116,6 +116,12 @@ def run_migrations(engine: Engine):
             if "is_active" not in existing_student_cols:
                 logger.info("Adding is_active to students")
                 conn.execute(text("ALTER TABLE students ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1"))
+            if "totp_secret" not in existing_student_cols:
+                logger.info("Adding totp_secret to students")
+                conn.execute(text("ALTER TABLE students ADD COLUMN totp_secret VARCHAR(32)"))
+            if "is_2fa_enabled" not in existing_student_cols:
+                logger.info("Adding is_2fa_enabled to students")
+                conn.execute(text("ALTER TABLE students ADD COLUMN is_2fa_enabled BOOLEAN NOT NULL DEFAULT 0"))
         logger.info(f"Schema migration completed successfully. Added columns: {added_columns}")
     else:
         logger.info("Schema migration check completed: All columns already exist.")

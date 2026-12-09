@@ -9,6 +9,7 @@ from app.routers.recommendations import router as recommendations_router
 from app.routers.transactions import router as transactions_router
 from app.routers.split_bills import router as split_bills_router
 from app.routers.recurring_bills import router as recurring_bills_router
+from app.routers.totp import router as totp_router
 
 __all__ = [
     "auth_router",
@@ -21,4 +22,5 @@ __all__ = [
     "transactions_router",
     "split_bills_router",
     "recurring_bills_router",
+    "totp_router",
 ]
