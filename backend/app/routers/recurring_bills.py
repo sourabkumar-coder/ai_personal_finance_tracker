@@ -131,18 +131,28 @@ def evaluate_due_bills(
     nudges = RecurringBillService.check_due_bills(db, bill["student_id"])
     # Convert nudges for JSON serialization
     converted_nudges = []
+    sms_sent_count = 0
     for n in nudges:
         bill_data = n["bill"]
+        sms_info = n.get("sms") or {}
+        if sms_info.get("sent"):
+            sms_sent_count += 1
         converted = {
             "title": bill_data.get("title", str(bill_data.get("id", ""))),
             "overdue": n["overdue"],
+            "sms_sent": bool(sms_info.get("sent")),
+            "sms_reason": sms_info.get("reason", "skipped"),
         }
         if "days_overdue" in n and n["days_overdue"] is not None:
             converted["days"] = n["days_overdue"]
         elif "days_until_due" in n and n["days_until_due"] is not None:
             converted["days"] = n["days_until_due"]
         converted_nudges.append(converted)
-    return {"nudges_generated": len(nudges), "nudges": converted_nudges}
+    return {
+        "nudges_generated": len(nudges),
+        "sms_sent_count": sms_sent_count,
+        "nudges": converted_nudges,
+    }
 
 
 @router.patch("/{bill_id}", response_model=dict)

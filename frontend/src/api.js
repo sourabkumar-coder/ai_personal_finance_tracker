@@ -253,4 +253,32 @@ export const api = {
     request(`/recommendations/${recId}`, {
       method: 'DELETE',
     }).then(handleResponse),
+
+  // Recurring Bills
+  getRecurringBills: (studentId) =>
+    request(`/recurring-bills/${studentId}`).then(handleResponse),
+
+  createRecurringBill: (data) =>
+    request('/recurring-bills/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }).then(handleResponse),
+
+  evaluateRecurringBills: (billId) =>
+    request(`/recurring-bills/${billId}/evaluate`, {
+      method: 'POST',
+    }).then(handleResponse),
+
+  updateRecurringBill: (billId, data) =>
+    request(`/recurring-bills/${billId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }).then(handleResponse),
+
+  deleteRecurringBill: (billId) =>
+    request(`/recurring-bills/${billId}`, {
+      method: 'DELETE',
+    }).then(handleResponse),
 };

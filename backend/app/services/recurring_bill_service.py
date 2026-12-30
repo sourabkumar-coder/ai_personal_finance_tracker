@@ -1,9 +1,10 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from sqlalchemy.orm import Session
-from sqlalchemy import func, extract, text
+from sqlalchemy import text
 from datetime import date as date_type
 
-from app.database.models import Student, Expense
+from app.database.models import Expense
+from app.services.sms_service import SmsService
 
 
 class RecurringBillService:
@@ -12,9 +13,10 @@ class RecurringBillService:
     @staticmethod
     def get_active_bills(db: Session, student_id: int):
         """Get all active recurring bills for a student using SQLAlchemy Core."""
-        from sqlalchemy import text
-        
-        result = db.execute(text(f"SELECT * FROM recurring_bills WHERE student_id = {student_id} AND is_active = 1"))
+        result = db.execute(
+            text("SELECT * FROM recurring_bills WHERE student_id = :student_id AND is_active = 1"),
+            {"student_id": student_id},
+        )
         rows = result.mappings().all()
         return [dict(row) for row in rows]
 
@@ -25,32 +27,35 @@ class RecurringBillService:
             return d
         if isinstance(d, str):
             try:
-                return datetime.strptime(d, "%Y-%m-%d").date()
+                return datetime.strptime(d[:10], "%Y-%m-%d").date()
             except ValueError:
                 return None
         return None
 
     @staticmethod
     def check_due_bills(db: Session, student_id: int):
-        """Check for due recurring bills and generate nudges.
+        """Check for due recurring bills, generate nudges, and send at most one SMS per bill due date.
 
-        This is lazily evaluated on app use - no always-on scheduler needed.
-        Returns a list of nudges with bill info and overdue status.
-        Also auto-creates Expense rows for bills with auto_log=True (idempotent via fingerprint).
+        Lazily evaluated on demand — no always-on scheduler needed.
+        Sends a single SMS via SmsService when a bill is within reminder_days_before (default 2 days).
         """
         bills = RecurringBillService.get_active_bills(db, student_id)
         today = date_type.today()
         nudges = []
+        dirty = False
 
         for bill in bills:
-            # Determine if due today or overdue
             due_date = RecurringBillService._parse_date(bill.get("next_due_date"))
-            overdue = due_date < today if due_date else False
-            days_until_due = (due_date - today).days if due_date else None
-            days_overdue = (today - due_date).days if overdue else None
+            if not due_date:
+                continue
 
-            # If auto_log is enabled, create an Expense on the due date (idempotent via fingerprint)
-            if bill.get("auto_log"):
+            days_until_due = (due_date - today).days
+            overdue = days_until_due < 0
+            days_overdue = (today - due_date).days if overdue else None
+            reminder_days = int(bill.get("reminder_days_before") or 2)
+
+            # Auto-create Expense on or after the due date (idempotent via fingerprint)
+            if bill.get("auto_log") and due_date <= today:
                 fingerprint = f"recurring_{bill['id']}_{student_id}_{due_date}"
                 existing_expense = db.query(Expense).filter(
                     Expense.fingerprint == fingerprint,
@@ -69,24 +74,38 @@ class RecurringBillService:
                         fingerprint=fingerprint,
                     )
                     db.add(expense)
+                    dirty = True
 
-            # Generate nudge if not already reminded recently
-            if not bill.get("last_reminded_for") or days_overdue and days_overdue >= bill.get("reminder_days_before", 2):
+            last_reminded = RecurringBillService._parse_date(bill.get("last_reminded_for"))
+            is_within_window = days_until_due <= reminder_days
+
+            if is_within_window and last_reminded != due_date:
+                sms_result = SmsService.maybe_send_bill_due_sms(
+                    db=db,
+                    student_id=student_id,
+                    bill_id=int(bill["id"]),
+                    title=str(bill["title"]),
+                    amount=float(bill["amount"]),
+                    due_date=due_date,
+                    days_until_due=days_until_due,
+                    reminder_days_before=reminder_days,
+                )
                 nudge = {
-                    "bill": bill,  # bill is already a dict
+                    "bill": bill,
                     "overdue": overdue,
                     "days_until_due": days_until_due,
                     "days_overdue": days_overdue,
+                    "sms": sms_result,
                 }
                 nudges.append(nudge)
 
-            # Update last_reminded_for in database if this nudge is relevant
-            if nudges and bill.get("last_reminded_for") != due_date:
-                stmt = f"UPDATE recurring_bills SET last_reminded_for = '{due_date}' WHERE id = {bill['id']}"
-                db.execute(text(stmt))
+                db.execute(
+                    text("UPDATE recurring_bills SET last_reminded_for = :due_date WHERE id = :bill_id"),
+                    {"due_date": due_date.isoformat(), "bill_id": bill["id"]},
+                )
+                dirty = True
 
-        # Commit all bill updates and expense creations at once
-        if nudges or db.is_modified:
+        if dirty:
             db.commit()
 
         return nudges

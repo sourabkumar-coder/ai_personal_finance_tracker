@@ -438,6 +438,7 @@ function loadAllViews() {
   loadRecommendations();
   loadTrackingSettings();
   loadSplitBalances();
+  loadRecurringBills();
   if (typeof loadTrends === "function") loadTrends();
 }
 
@@ -540,6 +541,7 @@ function switchTab(tabId) {
     goals: "Financial Savings Goals",
     "auto-tracking": "Automatic UPI & Bank Detection",
     "split-bills": "Split Bills & Shared Expenses",
+    "recurring-bills": "Recurring Bills & Subscriptions",
   };
   const topHeading = document.getElementById("top-page-heading");
   if (topHeading) topHeading.textContent = headingMap[tabId] || "Financial Overview";
@@ -557,6 +559,9 @@ function switchTab(tabId) {
   }
   if (tabId === "split-bills") {
     loadSplitBillsView();
+  }
+  if (tabId === "recurring-bills") {
+    loadRecurringBills();
   }
 }
 
@@ -2710,6 +2715,494 @@ function openWhatsAppChat() {
   window.open(url, "_blank");
 }
 
+// ==========================================================================
+// Recurring Bills & Lazy Due-Nudges Feature Module
+// ==========================================================================
+
+let currentRecurringBills = [];
+let editingRecurringBillId = null;
+
+function parseLocalDateOnly(dateStr) {
+  if (!dateStr || typeof dateStr !== "string") return null;
+  const parts = dateStr.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+}
+
+function getBillDueStatus(bill) {
+  const dueDate = parseLocalDateOnly(bill.next_due_date);
+  if (!dueDate) {
+    return {
+      daysDiff: null,
+      isOverdue: false,
+      isDueSoon: false,
+      cardClass: "",
+      badgeClass: "low",
+      statusText: "Scheduled",
+    };
+  }
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const daysDiff = Math.round((dueDate - today) / (1000 * 60 * 60 * 24));
+  const reminderWindow = Number(bill.reminder_days_before) || 2;
+
+  if (daysDiff < 0) {
+    const overdueDays = Math.abs(daysDiff);
+    return {
+      daysDiff,
+      isOverdue: true,
+      isDueSoon: false,
+      cardClass: "is-overdue",
+      badgeClass: "high",
+      statusText: `Overdue by ${overdueDays}d`,
+    };
+  }
+  if (daysDiff === 0) {
+    return {
+      daysDiff,
+      isOverdue: false,
+      isDueSoon: true,
+      cardClass: "is-due-soon",
+      badgeClass: "medium",
+      statusText: "Due today",
+    };
+  }
+  if (daysDiff <= reminderWindow) {
+    return {
+      daysDiff,
+      isOverdue: false,
+      isDueSoon: true,
+      cardClass: "is-due-soon",
+      badgeClass: "medium",
+      statusText: `Due in ${daysDiff}d`,
+    };
+  }
+  return {
+    daysDiff,
+    isOverdue: false,
+    isDueSoon: false,
+    cardClass: "",
+    badgeClass: "low",
+    statusText: `Due in ${daysDiff}d`,
+  };
+}
+
+async function loadRecurringBills() {
+  if (!currentStudentId || currentStudentId <= 0) return;
+  const container = document.getElementById("recurring-bills-container");
+  if (!container) return;
+
+  try {
+    const res = await apiFetch(`${API_BASE}/api/recurring-bills/${currentStudentId}`);
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      const msg = errData.detail || `Could not load recurring bills (${res.status}).`;
+      container.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">${escapeHtml(msg)}</p>`;
+      return;
+    }
+    const data = await res.json();
+    currentRecurringBills = Array.isArray(data.items) ? data.items : [];
+    renderRecurringBills();
+  } catch (err) {
+    console.error("Error loading recurring bills:", err);
+    container.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">Failed to load recurring bills. Please check backend connection.</p>`;
+  }
+}
+
+function renderRecurringBills() {
+  const container = document.getElementById("recurring-bills-container");
+  const totalEl = document.getElementById("val-recurring-total");
+  const autologEl = document.getElementById("val-recurring-autolog-count");
+  const monthlyTotalEl = document.getElementById("val-recurring-monthly-total");
+  const dueCountEl = document.getElementById("val-recurring-due-count");
+  const dueSubtextEl = document.getElementById("val-recurring-due-subtext");
+
+  const activeBills = currentRecurringBills.filter((b) => b.is_active !== false && b.is_active !== 0);
+  const autoLogCount = activeBills.filter((b) => Boolean(b.auto_log)).length;
+  const scheduledTotal = activeBills.reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
+  const attentionCount = activeBills.filter((b) => {
+    const s = getBillDueStatus(b);
+    return s.isOverdue || s.isDueSoon;
+  }).length;
+
+  if (totalEl) totalEl.textContent = String(activeBills.length);
+  if (autologEl) autologEl.textContent = `${autoLogCount} with auto-log enabled`;
+  if (monthlyTotalEl) monthlyTotalEl.textContent = `${currencySymbol}${scheduledTotal.toFixed(2)}`;
+  if (dueCountEl) {
+    dueCountEl.textContent = String(attentionCount);
+    dueCountEl.className = `metric-value ${attentionCount > 0 ? "text-amber" : "text-emerald"}`;
+  }
+  if (dueSubtextEl) {
+    dueSubtextEl.textContent =
+      attentionCount > 0
+        ? `${attentionCount} bill${attentionCount > 1 ? "s" : ""} due soon or overdue`
+        : "All recurring bills on track";
+  }
+
+  if (!container) return;
+
+  if (currentRecurringBills.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state-card" style="grid-column: 1 / -1; text-align: center; padding: 2.5rem 1rem; color: var(--text-muted);">
+        <div style="font-size: 2.2rem; margin-bottom: 0.5rem;">🔁</div>
+        <h4 style="margin: 0 0 0.35rem 0; color: var(--text-main); font-size: 1rem;">No Recurring Bills Yet</h4>
+        <p style="font-size: 0.85rem; max-width: 380px; margin: 0 auto 1.25rem auto;">
+          Add your rent, Wi-Fi, EMIs, or OTT subscriptions to track upcoming due dates and generate lazy nudges.
+        </p>
+        <button type="button" class="btn btn-primary btn-sm" onclick="openCreateRecurringBillModal()">+ Add Recurring Bill</button>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = currentRecurringBills
+    .map((bill) => {
+      const status = getBillDueStatus(bill);
+      const amountVal = Number(bill.amount) || 0;
+      const freqLabel = bill.frequency === "monthly" ? "Monthly" : escapeHtml(bill.frequency || "Every 30d");
+      const autoLogEnabled = Boolean(bill.auto_log);
+      const reminderDays = Number(bill.reminder_days_before) || 2;
+      const lastReminded = bill.last_reminded_for ? escapeHtml(String(bill.last_reminded_for)) : "Never";
+
+      return `
+        <article class="progress-card recurring-bill-card ${status.cardClass}">
+          <div>
+            <div class="progress-header">
+              <div>
+                <h4 style="margin: 0 0 0.35rem 0; font-size: 1.02rem; color: var(--text-main);">${escapeHtml(bill.title)}</h4>
+                <div class="recurring-bill-meta">
+                  <span class="tag-badge">${escapeHtml(bill.category)}</span>
+                  <span class="tag-badge">${freqLabel}</span>
+                  <span class="tag-badge">${autoLogEnabled ? "⚡ Auto-log ON" : "Manual"}</span>
+                </div>
+              </div>
+              <span class="impact-badge ${status.badgeClass}">${escapeHtml(status.statusText)}</span>
+            </div>
+
+            <div class="recurring-bill-stats">
+              <div>
+                <div class="recurring-stat-label">Amount</div>
+                <div class="recurring-stat-value">${currencySymbol}${amountVal.toFixed(2)}</div>
+              </div>
+              <div>
+                <div class="recurring-stat-label">Next Due</div>
+                <div class="recurring-stat-value">${escapeHtml(bill.next_due_date || "—")}</div>
+              </div>
+              <div>
+                <div class="recurring-stat-label">Reminder</div>
+                <div class="recurring-stat-value">${reminderDays}d before</div>
+              </div>
+            </div>
+
+            <div style="font-size: 0.76rem; color: var(--text-muted); margin-top: 0.55rem;">
+              Anchor day: ${bill.anchor_day ? `Day ${bill.anchor_day}` : "Default (1st)"} • Last reminded: ${lastReminded}
+            </div>
+          </div>
+
+          <div class="recurring-bill-actions">
+            <button type="button" class="btn btn-magic btn-xs" onclick="evaluateRecurringBill(${bill.id})">
+              ⚡ Check Due
+            </button>
+            <div style="display: flex; gap: 0.4rem;">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="openEditRecurringBillModal(${bill.id})">
+                Edit
+              </button>
+              <button type="button" class="btn btn-ghost btn-xs text-rose" onclick="handleDeleteRecurringBill(${bill.id})" aria-label="Delete ${escapeHtml(bill.title)}">
+                Delete
+              </button>
+            </div>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+}
+
+function openCreateRecurringBillModal() {
+  editingRecurringBillId = null;
+  const form = document.getElementById("form-recurring-bill");
+  if (form) form.reset();
+
+  const titleEl = document.getElementById("recurring-bill-modal-title");
+  const submitBtn = document.getElementById("btn-submit-recurring-bill");
+  const symbolEl = document.getElementById("rec-bill-currency-symbol");
+  const reminderEl = document.getElementById("rec-bill-reminder-days");
+
+  if (titleEl) titleEl.textContent = "Add Recurring Bill";
+  if (submitBtn) submitBtn.textContent = "Save Recurring Bill";
+  if (symbolEl) symbolEl.textContent = currencySymbol;
+  if (reminderEl) reminderEl.value = "2";
+
+  openModal("modal-recurring-bill");
+  const nameInput = document.getElementById("rec-bill-title");
+  if (nameInput) nameInput.focus();
+}
+
+function openEditRecurringBillModal(billId) {
+  const bill = currentRecurringBills.find((b) => b.id === billId);
+  if (!bill) return;
+
+  editingRecurringBillId = billId;
+  const titleEl = document.getElementById("recurring-bill-modal-title");
+  const submitBtn = document.getElementById("btn-submit-recurring-bill");
+  const symbolEl = document.getElementById("rec-bill-currency-symbol");
+
+  if (titleEl) titleEl.textContent = "Edit Recurring Bill";
+  if (submitBtn) submitBtn.textContent = "Update Recurring Bill";
+  if (symbolEl) symbolEl.textContent = currencySymbol;
+
+  document.getElementById("rec-bill-title").value = bill.title || "";
+  document.getElementById("rec-bill-amount").value = bill.amount ?? "";
+  const categorySelect = document.getElementById("rec-bill-category");
+  if (categorySelect) {
+    const hasOption = Array.from(categorySelect.options).some((o) => o.value === bill.category);
+    if (!hasOption && bill.category) {
+      const opt = document.createElement("option");
+      opt.value = bill.category;
+      opt.textContent = bill.category;
+      categorySelect.appendChild(opt);
+    }
+    categorySelect.value = bill.category || "Others";
+  }
+  const freqSelect = document.getElementById("rec-bill-frequency");
+  if (freqSelect) {
+    const hasFreq = Array.from(freqSelect.options).some((o) => o.value === bill.frequency);
+    if (!hasFreq && bill.frequency) {
+      const opt = document.createElement("option");
+      opt.value = bill.frequency;
+      opt.textContent = bill.frequency;
+      freqSelect.appendChild(opt);
+    }
+    freqSelect.value = bill.frequency || "monthly";
+  }
+  document.getElementById("rec-bill-anchor-day").value = bill.anchor_day ?? "";
+  document.getElementById("rec-bill-reminder-days").value = bill.reminder_days_before ?? 2;
+  document.getElementById("rec-bill-auto-log").checked = Boolean(bill.auto_log);
+
+  openModal("modal-recurring-bill");
+  document.getElementById("rec-bill-title").focus();
+}
+
+function formatApiErrorDetail(errData, fallback) {
+  if (!errData) return fallback;
+  if (typeof errData.detail === "string") return errData.detail;
+  if (Array.isArray(errData.detail) && errData.detail.length > 0) {
+    return errData.detail.map((d) => d.msg || JSON.stringify(d)).join(", ");
+  }
+  return fallback;
+}
+
+async function handleSaveRecurringBill(event) {
+  event.preventDefault();
+  const submitBtn = document.getElementById("btn-submit-recurring-bill");
+  const titleInput = document.getElementById("rec-bill-title");
+  const amountInput = document.getElementById("rec-bill-amount");
+  const categoryInput = document.getElementById("rec-bill-category");
+  const frequencyInput = document.getElementById("rec-bill-frequency");
+  const anchorInput = document.getElementById("rec-bill-anchor-day");
+  const reminderInput = document.getElementById("rec-bill-reminder-days");
+  const autoLogInput = document.getElementById("rec-bill-auto-log");
+
+  const title = titleInput.value.trim();
+  const amount = parseFloat(amountInput.value);
+  const category = categoryInput.value.trim();
+  const frequency = frequencyInput.value || "monthly";
+  const anchorRaw = anchorInput.value.trim();
+  const reminderDays = parseInt(reminderInput.value, 10) || 2;
+  const autoLog = Boolean(autoLogInput.checked);
+
+  if (!title || Number.isNaN(amount) || amount <= 0) {
+    showToast("Invalid Input", "Please enter a bill title and valid positive amount.", "error");
+    return;
+  }
+
+  const payload = {
+    title,
+    amount,
+    category,
+    frequency,
+    anchor_day: anchorRaw ? parseInt(anchorRaw, 10) : null,
+    auto_log: autoLog,
+    reminder_days_before: Math.max(1, reminderDays),
+  };
+
+  const isEdit = Boolean(editingRecurringBillId);
+  const url = isEdit
+    ? `${API_BASE}/api/recurring-bills/${editingRecurringBillId}`
+    : `${API_BASE}/api/recurring-bills/`;
+  const method = isEdit ? "PATCH" : "POST";
+
+  if (submitBtn) submitBtn.disabled = true;
+  try {
+    const res = await apiFetch(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (res.ok) {
+      closeModal("modal-recurring-bill");
+      editingRecurringBillId = null;
+      showToast(
+        isEdit ? "Bill Updated" : "Recurring Bill Added",
+        `${title} saved successfully.`,
+        "success"
+      );
+      await loadRecurringBills();
+    } else {
+      const errData = await res.json().catch(() => ({}));
+      showToast("Error", formatApiErrorDetail(errData, "Could not save recurring bill."), "error");
+    }
+  } catch (err) {
+    console.error("Save recurring bill error:", err);
+    showToast("Connection Error", "Could not reach backend server.", "error");
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+async function handleDeleteRecurringBill(billId) {
+  if (!confirm("Delete this recurring bill?")) return;
+  try {
+    const res = await apiFetch(`${API_BASE}/api/recurring-bills/${billId}`, {
+      method: "DELETE",
+    });
+    if (res.ok || res.status === 204) {
+      showToast("Deleted", "Recurring bill removed.", "success");
+      await loadRecurringBills();
+    } else {
+      const errData = await res.json().catch(() => ({}));
+      showToast("Delete Failed", formatApiErrorDetail(errData, "Could not delete recurring bill."), "error");
+    }
+  } catch (err) {
+    console.error("Delete recurring bill error:", err);
+    showToast("Connection Error", "Could not reach backend server.", "error");
+  }
+}
+
+function renderRecurringNudges(data) {
+  const panel = document.getElementById("recurring-nudges-container");
+  if (!panel) return;
+
+  const nudges = Array.isArray(data?.nudges) ? data.nudges : [];
+  if (nudges.length === 0) {
+    panel.style.display = "flex";
+    panel.innerHTML = `
+      <div class="recurring-nudges-header">
+        <span>✅ Evaluation complete — no new due-bill nudges right now.</span>
+        <button type="button" class="btn btn-ghost btn-xs" onclick="clearRecurringNudges()">Dismiss</button>
+      </div>
+    `;
+    return;
+  }
+
+  panel.style.display = "flex";
+  panel.innerHTML = `
+    <div class="recurring-nudges-header">
+      <span>🔔 ${nudges.length} Due-Bill Nudge${nudges.length > 1 ? "s" : ""} Generated</span>
+      <button type="button" class="btn btn-ghost btn-xs" onclick="clearRecurringNudges()">Dismiss</button>
+    </div>
+    <div class="recurring-nudge-list">
+      ${nudges
+        .map((n) => {
+          const isOverdue = Boolean(n.overdue);
+          const daysNum = n.days;
+          let timingLabel = "Upcoming";
+          if (isOverdue && daysNum != null) {
+            timingLabel = `Overdue by ${daysNum} day${daysNum === 1 ? "" : "s"}`;
+          } else if (daysNum === 0) {
+            timingLabel = "Due today";
+          } else if (daysNum != null) {
+            timingLabel = `Due in ${daysNum} day${daysNum === 1 ? "" : "s"}`;
+          }
+
+          const smsBadge = n.sms_sent
+            ? `<span class="tag-badge">📱 SMS sent</span>`
+            : n.sms_reason === "duplicate"
+              ? `<span class="tag-badge">SMS already sent</span>`
+              : "";
+
+          return `
+            <div class="recurring-nudge-item ${isOverdue ? "overdue" : "upcoming"}">
+              <div>
+                <strong>${escapeHtml(n.title || "Recurring Bill")}</strong>
+                <span style="color: var(--text-muted); margin-left: 0.45rem;">${escapeHtml(timingLabel)}</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 0.4rem;">
+                ${smsBadge}
+                <span class="impact-badge ${isOverdue ? "high" : "medium"}">${isOverdue ? "Overdue" : "Due Alert"}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+function clearRecurringNudges() {
+  const panel = document.getElementById("recurring-nudges-container");
+  if (!panel) return;
+  panel.style.display = "none";
+  panel.innerHTML = "";
+}
+
+async function evaluateRecurringBill(billId) {
+  try {
+    const res = await apiFetch(`${API_BASE}/api/recurring-bills/${billId}/evaluate`, {
+      method: "POST",
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      showToast("Evaluation Failed", formatApiErrorDetail(errData, "Could not evaluate recurring bill."), "error");
+      return;
+    }
+    const data = await res.json();
+    renderRecurringNudges(data);
+
+    const count = Number(data.nudges_generated) || 0;
+    const smsCount = Number(data.sms_sent_count) || 0;
+    if (count > 0) {
+      const smsMsg = smsCount > 0 ? ` (${smsCount} SMS sent)` : "";
+      showToast("Nudges Generated", `${count} due-bill nudge${count > 1 ? "s" : ""} triggered${smsMsg}.`, "info");
+    } else {
+      showToast("Up to Date", "No new due-bill nudges triggered.", "success");
+    }
+
+    await loadRecurringBills();
+    loadExpenses();
+    loadOverview();
+  } catch (err) {
+    console.error("Evaluate recurring bill error:", err);
+    showToast("Connection Error", "Could not reach backend server.", "error");
+  }
+}
+
+async function evaluateAllRecurringBills() {
+  if (!currentRecurringBills || currentRecurringBills.length === 0) {
+    showToast("No Bills", "Add a recurring bill first before evaluating.", "info");
+    return;
+  }
+  await evaluateRecurringBill(currentRecurringBills[0].id);
+}
+
+// Keyboard Escape & backdrop dismiss for Recurring Bill modal
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    const modal = document.getElementById("modal-recurring-bill");
+    if (modal && modal.classList.contains("active")) {
+      closeModal("modal-recurring-bill");
+    }
+  }
+});
+
+document.addEventListener("click", (e) => {
+  const modal = document.getElementById("modal-recurring-bill");
+  if (modal && modal.classList.contains("active") && e.target === modal) {
+    closeModal("modal-recurring-bill");
+  }
+});
+
 // Global Window Exports for Inline HTML Event Attributes
 window.switchTab = switchTab;
 window.switchAuthTab = switchAuthTab;
@@ -2764,4 +3257,14 @@ window.handleDeleteSettlement = handleDeleteSettlement;
 window.openWhatsAppModal = openWhatsAppModal;
 window.copyWhatsAppMessage = copyWhatsAppMessage;
 window.openWhatsAppChat = openWhatsAppChat;
+
+// Recurring Bills Window Exports
+window.loadRecurringBills = loadRecurringBills;
+window.openCreateRecurringBillModal = openCreateRecurringBillModal;
+window.openEditRecurringBillModal = openEditRecurringBillModal;
+window.handleSaveRecurringBill = handleSaveRecurringBill;
+window.handleDeleteRecurringBill = handleDeleteRecurringBill;
+window.evaluateRecurringBill = evaluateRecurringBill;
+window.evaluateAllRecurringBills = evaluateAllRecurringBills;
+window.clearRecurringNudges = clearRecurringNudges;
 

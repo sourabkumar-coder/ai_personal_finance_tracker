@@ -180,6 +180,11 @@
             <span>Split Bills</span>
           </button>
         </li>
+        <li class="nav-item">
+          <button id="nav-btn-recurring-bills" onclick="switchTab('recurring-bills')">
+            <span>Recurring Bills</span>
+          </button>
+        </li>
       </ul>
 
       <!-- User Profile in Sidebar -->
@@ -788,6 +793,56 @@
             </div>
           </div>
         </section>
+
+        <!-- ================= RECURRING BILLS TAB ================= -->
+        <section id="tab-recurring-bills" class="tab-view">
+          <!-- Summary Metrics -->
+          <div class="metrics-grid split-metrics-grid">
+            <div class="glass-card metric-card">
+              <div class="metric-label">Active Recurring Bills</div>
+              <div class="metric-value" id="val-recurring-total">0</div>
+              <div class="metric-sub" id="val-recurring-autolog-count">0 with auto-log enabled</div>
+            </div>
+            <div class="glass-card metric-card">
+              <div class="metric-label">Scheduled Total</div>
+              <div class="metric-value text-emerald" id="val-recurring-monthly-total">₹0.00</div>
+              <div class="metric-sub">Across active subscriptions &amp; bills</div>
+            </div>
+            <div class="glass-card metric-card">
+              <div class="metric-label">Due &amp; Overdue Alerts</div>
+              <div class="metric-value text-amber" id="val-recurring-due-count">0</div>
+              <div class="metric-sub" id="val-recurring-due-subtext">All recurring bills on track</div>
+            </div>
+          </div>
+
+          <!-- Header & Actions -->
+          <div class="glass-card">
+            <div class="card-header-row">
+              <div>
+                <h3>Recurring Bills &amp; Subscriptions</h3>
+                <p style="color: var(--text-muted); font-size: 0.88rem; margin-top: 0.25rem;">
+                  Track rent, EMIs, and subscriptions with lazy due-date nudges and optional automatic expense logging.
+                </p>
+              </div>
+              <div class="recurring-header-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-evaluate-all-bills" onclick="evaluateAllRecurringBills()">
+                  <span>⚡ Evaluate Due Bills</span>
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-open-recurring-bill-modal" onclick="openCreateRecurringBillModal()">
+                  <span>+ Add Recurring Bill</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Lazy Due-Date Nudges Output -->
+            <div id="recurring-nudges-container" class="recurring-nudges-panel" aria-live="polite" style="display: none;"></div>
+
+            <!-- Recurring Bills Grid -->
+            <div class="cards-grid" id="recurring-bills-container">
+              <!-- Populated dynamically -->
+            </div>
+          </div>
+        </section>
       </main>
     </div>
   </div>
@@ -1272,6 +1327,70 @@
           <span>💬 Open in WhatsApp</span>
         </button>
       </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Recurring Bill Modal -->
+  <div class="modal-backdrop" id="modal-recurring-bill">
+    <div class="modal-window" role="dialog" aria-modal="true" aria-labelledby="recurring-bill-modal-title">
+      <div class="modal-header">
+        <h3 id="recurring-bill-modal-title">Add Recurring Bill</h3>
+        <button type="button" class="modal-close-btn" aria-label="Close modal" onclick="closeModal('modal-recurring-bill')">&times;</button>
+      </div>
+      <form id="form-recurring-bill" aria-labelledby="recurring-bill-modal-title" onsubmit="handleSaveRecurringBill(event)">
+        <div class="form-group">
+          <label for="rec-bill-title">Bill / Subscription Title</label>
+          <input type="text" id="rec-bill-title" name="title" class="form-control" maxlength="200" placeholder="e.g. Hostel Rent, Wi-Fi, Spotify" required>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="rec-bill-amount">Amount (<span id="rec-bill-currency-symbol">₹</span>)</label>
+            <input type="number" step="0.01" min="0.01" id="rec-bill-amount" name="amount" class="form-control" placeholder="499.00" required>
+          </div>
+          <div class="form-group">
+            <label for="rec-bill-category">Category</label>
+            <select id="rec-bill-category" name="category" class="form-control" required>
+              <option value="Rent">Rent</option>
+              <option value="Utilities">Utilities</option>
+              <option value="Entertainment">Entertainment</option>
+              <option value="Books">Books &amp; Education</option>
+              <option value="Food">Food</option>
+              <option value="Travel">Travel</option>
+              <option value="Others">Others</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="rec-bill-frequency">Frequency</label>
+            <select id="rec-bill-frequency" name="frequency" class="form-control">
+              <option value="monthly">Monthly</option>
+              <option value="every_30_days">Every 30 Days</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="rec-bill-anchor-day">Due Day of Month (1–31)</label>
+            <input type="number" min="1" max="31" id="rec-bill-anchor-day" name="anchor_day" class="form-control" placeholder="e.g. 5 (optional)">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="rec-bill-reminder-days">Remind Days Before</label>
+            <input type="number" min="1" id="rec-bill-reminder-days" name="reminder_days_before" class="form-control" value="2" required>
+          </div>
+          <div class="form-group recurring-checkbox-group">
+            <div class="recurring-checkbox-row">
+              <input type="checkbox" id="rec-bill-auto-log" name="auto_log" class="recurring-checkbox">
+              <label for="rec-bill-auto-log">Auto-log as expense when due</label>
+            </div>
+            <span class="recurring-field-hint">Automatically creates a deduplicated expense when evaluated.</span>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modal-recurring-bill')">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-submit-recurring-bill">Save Recurring Bill</button>
+        </div>
+      </form>
     </div>
   </div>
 

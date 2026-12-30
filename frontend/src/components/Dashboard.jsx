@@ -94,6 +94,18 @@ const Dashboard = () => {
   const [trends, setTrends] = useState([]);
   const [forecast, setForecast] = useState(null);
   const [categoryBreakdown, setCategoryBreakdown] = useState([]);
+  const [recurringBills, setRecurringBills] = useState([]);
+  const [isRecurringBillModalOpen, setRecurringBillModalOpen] = useState(false);
+  const [recurringBillForm, setRecurringBillForm] = useState({
+    title: '',
+    amount: '',
+    category: 'Rent',
+    frequency: 'monthly',
+    anchor_day: '',
+    auto_log: false,
+    reminder_days_before: '2',
+  });
+  const [editingBillId, setEditingBillId] = useState(null);
 
   // Toast notifications
   const [toasts, setToasts] = useState([]);
@@ -168,6 +180,7 @@ const Dashboard = () => {
         api.getTrends(studentId),
         api.getForecast(studentId),
         api.getCategoryBreakdown(studentId),
+        api.getRecurringBills(studentId),
       ]);
 
       const [
@@ -180,6 +193,7 @@ const Dashboard = () => {
         trendsRes,
         forecastRes,
         breakdownRes,
+        recurringBillsRes,
       ] = results;
 
       if (profileRes.status === 'fulfilled') {
@@ -198,6 +212,7 @@ const Dashboard = () => {
       if (trendsRes.status === 'fulfilled') setTrends(trendsRes.value || []);
       if (forecastRes.status === 'fulfilled') setForecast(forecastRes.value || null);
       if (breakdownRes.status === 'fulfilled') setCategoryBreakdown(breakdownRes.value || []);
+      if (recurringBillsRes.status === 'fulfilled') setRecurringBills(recurringBillsRes.value?.items || []);
     } catch (err) {
       console.error('Unexpected fetch error:', err);
     } finally {
@@ -398,6 +413,77 @@ const Dashboard = () => {
     }
   };
 
+  // Recurring Bills Handlers
+  const handleCreateRecurringBill = async (e) => {
+    e.preventDefault();
+    if (!recurringBillForm.title.trim() || !recurringBillForm.amount) return;
+
+    try {
+      const payload = {
+        title: recurringBillForm.title.trim(),
+        amount: parseFloat(recurringBillForm.amount),
+        category: recurringBillForm.category.trim(),
+        frequency: recurringBillForm.frequency,
+        anchor_day: recurringBillForm.anchor_day ? parseInt(recurringBillForm.anchor_day) : null,
+        auto_log: recurringBillForm.auto_log === 'true',
+        reminder_days_before: parseInt(recurringBillForm.reminder_days_before) || 2,
+      };
+
+      await api.createRecurringBill(payload);
+      setRecurringBillModalOpen(false);
+      setRecurringBillForm({
+        title: '', amount: '', category: 'Rent', frequency: 'monthly',
+        anchor_day: '', auto_log: false, reminder_days_before: '2',
+      });
+      setEditingBillId(null);
+      addToast('Recurring bill created successfully!');
+      fetchAllData();
+    } catch (err) {
+      addToast('Failed to create recurring bill: ' + err.message, 'error');
+    }
+  };
+
+  const handleEvaluateRecurringBill = async (billId) => {
+    try {
+      const result = await api.evaluateRecurringBills(billId);
+      if (result.nudges_generated > 0) {
+        addToast(`${result.nudges_generated} due-bill nudge(s) generated!`);
+      } else {
+        addToast('All recurring bills are up to date.');
+      }
+      fetchAllData();
+    } catch (err) {
+      addToast('Evaluation failed: ' + err.message, 'error');
+    }
+  };
+
+  const handleUpdateRecurringBill = async (billId, data) => {
+    try {
+      await api.updateRecurringBill(billId, data);
+      setRecurringBillModalOpen(false);
+      setEditingBillId(null);
+      setRecurringBillForm({
+        title: '', amount: '', category: 'Rent', frequency: 'monthly',
+        anchor_day: '', auto_log: false, reminder_days_before: '2',
+      });
+      addToast('Recurring bill updated!');
+      fetchAllData();
+    } catch (err) {
+      addToast('Failed to update recurring bill: ' + err.message, 'error');
+    }
+  };
+
+  const handleDeleteRecurringBill = async (billId) => {
+    if (!window.confirm('Delete this recurring bill?')) return;
+    try {
+      await api.deleteRecurringBill(billId);
+      addToast('Recurring bill deleted.');
+      fetchAllData();
+    } catch (err) {
+      addToast('Failed to delete recurring bill: ' + err.message, 'error');
+    }
+  };
+
   // Filtered Expenses
   const filteredExpenses = useMemo(() => {
     return expenses.filter(exp => {
@@ -556,6 +642,20 @@ const Dashboard = () => {
 
           <button
             type="button"
+            className={`sidebar-btn ${activeTab === 'bills' ? 'active' : ''}`}
+            onClick={() => goTab('bills')}
+          >
+            <div className="sidebar-btn-content">
+              <Clock size={18} />
+              <span>Recurring Bills</span>
+            </div>
+            <span className="badge badge-subtle" style={{ fontSize: '0.7rem', padding: '0.1rem 0.4rem' }}>
+              {recurringBills.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
             className={`sidebar-btn ${activeTab === 'trends' ? 'active' : ''}`}
             onClick={() => goTab('trends')}
           >
@@ -629,6 +729,7 @@ const Dashboard = () => {
                 {activeTab === 'expenses' && 'Expense Ledger'}
                 {activeTab === 'budgets' && 'Category Budgets'}
                 {activeTab === 'goals' && 'Savings Goals & Milestones'}
+                {activeTab === 'bills' && 'Recurring Bills & Subscriptions'}
                 {activeTab === 'trends' && 'Spending Velocity & Predictions'}
                 {activeTab === 'advisor' && 'AI Financial Advisor'}
               </h1>
@@ -1337,7 +1438,136 @@ const Dashboard = () => {
           )}
 
           {/* ========================================================================= */}
-          {/* TAB 5: TRENDS & ANALYTICS */}
+          {/* TAB 5: RECURRING BILLS */}
+          {/* ========================================================================= */}
+          {activeTab === 'bills' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+              
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+                <div>
+                  <h2 style={{ fontFamily: 'var(--font-heading)', fontSize: '1.25rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <Clock size={20} className="text-primary" /> Recurring Bills & Subscriptions
+                  </h2>
+                  <p style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>
+                    Track subscriptions, EMIs, and regular bills with lazy due-date nudges.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setEditingBillId(null);
+                    setRecurringBillForm({
+                      title: '', amount: '', category: 'Rent', frequency: 'monthly',
+                      anchor_day: '', auto_log: false, reminder_days_before: '2',
+                    });
+                    setRecurringBillModalOpen(true);
+                  }}
+                >
+                  <Plus size={16} /> Add Bill
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => recurringBills.forEach(b => handleEvaluateRecurringBill(b.id))}
+                >
+                  <RefreshCw size={16} /> Evaluate All Due
+                </button>
+              </div>
+
+              {recurringBills.length === 0 ? (
+                <div className="empty-state">
+                  <div className="empty-icon-circle">
+                    <Clock size={28} />
+                  </div>
+                  <h4>No recurring bills defined</h4>
+                  <p>Set up your subscriptions, rent, EMI, and other regular bills to get lazy due-date nudges.</p>
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '1.25rem' }}>
+                  {recurringBills.map((bill) => {
+                    const isOverdue = new Date(bill.next_due_date) < new Date();
+                    const daysDiff = Math.ceil((new Date(bill.next_due_date) - new Date()) / (1000 * 60 * 60 * 24));
+                    const statusColor = isOverdue ? 'var(--danger)' : daysDiff <= 3 ? 'var(--warning)' : 'var(--success)';
+                    const statusText = isOverdue ? 'Overdue' : daysDiff <= 3 ? `Due in ${daysDiff}d` : `Due in ${daysDiff}d`;
+                    
+                    return (
+                      <div key={bill.id} className="card p-5" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '1rem', borderLeft: `4px solid ${statusColor}` }}>
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.5rem' }}>
+                            <h3 style={{ fontSize: '1.0625rem', fontWeight: 700, color: 'var(--text-main)', margin: 0 }}>
+                              {bill.title}
+                            </h3>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-icon"
+                              style={{ width: '24px', height: '24px', color: 'var(--danger)' }}
+                              onClick={() => handleDeleteRecurringBill(bill.id)}
+                              title="Delete bill"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                          <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.75rem' }}>
+                            {bill.category} • {bill.frequency} • {bill.auto_log ? 'Auto-log: ON' : 'Auto-log: OFF'}
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem' }}>
+                            <div>
+                              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Amount</div>
+                              <div style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--text-main)' }}>{currencySymbol}{bill.amount.toFixed(2)}</div>
+                            </div>
+                            <div>
+                              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Next Due</div>
+                              <div style={{ fontSize: '0.875rem', fontWeight: 600, color: statusColor }}>{bill.next_due_date}</div>
+                            </div>
+                            <div>
+                              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Reminder</div>
+                              <div style={{ fontSize: '0.875rem', fontWeight: 600 }}>{bill.reminder_days_before} days before</div>
+                            </div>
+                          </div>
+                          <div style={{ marginTop: '0.75rem', fontSize: '0.75rem', padding: '0.25rem 0.5rem', backgroundColor: isOverdue ? 'var(--danger-light)' : 'var(--primary-light)', borderRadius: 'var(--radius-sm)', display: 'inline-block' }}>
+                            <span style={{ color: isOverdue ? 'var(--danger)' : 'var(--primary)' }}>{isOverdue ? '⚠️ Overdue' : statusText}</span>
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem' }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => {
+                              setEditingBillId(bill.id);
+                              setRecurringBillForm({
+                                title: bill.title,
+                                amount: bill.amount.toString(),
+                                category: bill.category,
+                                frequency: bill.frequency,
+                                anchor_day: bill.anchor_day?.toString() || '',
+                                auto_log: bill.auto_log.toString(),
+                                reminder_days_before: bill.reminder_days_before.toString(),
+                              });
+                              setRecurringBillModalOpen(true);
+                            }}
+                          >
+                            <RefreshCw size={14} /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ai btn-sm"
+                            onClick={() => handleEvaluateRecurringBill(bill.id)}
+                          >
+                            <Sparkles size={14} /> Check Due
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+            </div>
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB 6: TRENDS & ANALYTICS */}
           {/* ========================================================================= */}
           {activeTab === 'trends' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
@@ -1954,6 +2184,137 @@ const Dashboard = () => {
                 </button>
                 <button type="submit" className="btn btn-primary">
                   Confirm Deposit
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: RECURRING BILL */}
+      {/* ========================================================================= */}
+      {isRecurringBillModalOpen && (
+        <div className="modal-overlay" onClick={() => setRecurringBillModalOpen(false)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{editingBillId ? 'Edit Recurring Bill' : 'Add Recurring Bill'}</h3>
+              <button
+                type="button"
+                className="btn btn-outline btn-icon"
+                onClick={() => setRecurringBillModalOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={editingBillId ? (e) => { e.preventDefault(); handleUpdateRecurringBill(editingBillId, recurringBillForm); } : handleCreateRecurringBill}>
+              <div className="modal-body">
+                <div className="form-group">
+                  <label className="form-label">Bill Title *</label>
+                  <input
+                    type="text"
+                    required
+                    value={recurringBillForm.title}
+                    onChange={(e) => setRecurringBillForm({ ...recurringBillForm, title: e.target.value })}
+                    placeholder="e.g. Netflix, Rent, EMI"
+                    className="input-field"
+                  />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                  <div className="form-group">
+                    <label className="form-label">Amount ({currencySymbol}) *</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={recurringBillForm.amount}
+                      onChange={(e) => setRecurringBillForm({ ...recurringBillForm, amount: e.target.value })}
+                      placeholder="8000.00"
+                      className="input-field"
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">Category</label>
+                    <select
+                      className="input-field"
+                      value={recurringBillForm.category}
+                      onChange={(e) => setRecurringBillForm({ ...recurringBillForm, category: e.target.value })}
+                    >
+                      <option value="Rent">Rent</option>
+                      <option value="Entertainment">Entertainment</option>
+                      <option value="Utilities">Utilities</option>
+                      <option value="Transport">Transportation</option>
+                      <option value="Food">Food & Dining</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                  <div className="form-group">
+                    <label className="form-label">Frequency</label>
+                    <select
+                      className="input-field"
+                      value={recurringBillForm.frequency}
+                      onChange={(e) => setRecurringBillForm({ ...recurringBillForm, frequency: e.target.value })}
+                    >
+                      <option value="monthly">Monthly</option>
+                      <option value="weekly">Weekly</option>
+                      <option value="yearly">Yearly</option>
+                    </select>
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">Anchor Day (1-31)</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="31"
+                      value={recurringBillForm.anchor_day}
+                      onChange={(e) => setRecurringBillForm({ ...recurringBillForm, anchor_day: e.target.value })}
+                      placeholder="1"
+                      className="input-field"
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                  <div className="form-group">
+                    <label className="form-label">Auto-Log Expense on Due Date</label>
+                    <select
+                      className="input-field"
+                      value={recurringBillForm.auto_log}
+                      onChange={(e) => setRecurringBillForm({ ...recurringBillForm, auto_log: e.target.value })}
+                    >
+                      <option value="false">No</option>
+                      <option value="true">Yes</option>
+                    </select>
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">Reminder Days Before</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={recurringBillForm.reminder_days_before}
+                      onChange={(e) => setRecurringBillForm({ ...recurringBillForm, reminder_days_before: e.target.value })}
+                      placeholder="2"
+                      className="input-field"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="modal-footer">
+                <button type="button" className="btn btn-outline" onClick={() => setRecurringBillModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  {editingBillId ? 'Update Bill' : 'Create Bill'}
                 </button>
               </div>
             </form>
